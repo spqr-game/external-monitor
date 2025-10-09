@@ -4,10 +4,10 @@ services:
     container_name: spqr-check
     restart: unless-stopped
     environment:
-      SLACK_BOT_TOKEN_FILE: /run/secrets/db_root_passwd
-      SLACK_APP_TOKEN_FILE: /run/secrets/db_user_name
-      SLACK_SIGNING_SECRET_FILE: /run/secrets/db_user_passwd
-      SLACK_CHANNEL_ID: C04T0G7JH6L
+      SLACK_BOT_TOKEN_FILE: /run/secrets/SLACK_BOT_TOKEN
+      SLACK_APP_TOKEN_FILE: /run/secrets/SLACK_APP_TOKEN
+      SLACK_SIGNING_SECRET_FILE: /run/secrets/SLACK_SIGNING_SECRET
+      SLACK_CHANNEL: "#dev"
     secrets:
       - SLACK_BOT_TOKEN
       - SLACK_APP_TOKEN
@@ -16,7 +16,7 @@ services:
       - spqr-check
 
 networks:
-  spqr:
+  spqr-check:
 
 secrets:
   SLACK_BOT_TOKEN:

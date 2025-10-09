@@ -43,22 +43,22 @@ export async function initSlack(): Promise<App<StringIndexed> | null> {
     }
 }
 
-export async function slackSendMessage(channelId: string, text: string): Promise<boolean> {
+export async function slackSendMessage(channel: string, text: string): Promise<boolean> {
     await initSlack();
     if (!slack) {
-        console.log(`no slack, would've sent message to channel "${channelId}" of "${text}"`);
+        console.log(`no slack, would've sent message to channel "${channel}" of "${text}"`);
         return false;
     }
 
     try {
         await slack.client.chat.postMessage({
             text,
-            channel: channelId,
+            channel,
         });
     } catch (e) {
         const err = e as {data?: { error?: string } };
         if (err.data?.error) {
-            console.log(`Couldn't send slack message to channel (${channelId}) of "${text}": ${err.data.error}`);
+            console.log(`Couldn't send slack message to channel (${channel}) of "${text}": ${err.data.error}`);
         }
         // console.log(`call failed, would've sent message to user (${toUserId}) of "${text}"`, err);
         return false;
