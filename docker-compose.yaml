@@ -1,6 +1,6 @@
 services:
   spqr-check:
-    image: ghcr.io/oduwsdl/spqr-check:latest
+    image: ghcr.io/spqr-game/external-monitor:latest
     container_name: spqr-check
     restart: unless-stopped
     environment:
