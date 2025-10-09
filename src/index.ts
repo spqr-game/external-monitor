@@ -1,10 +1,11 @@
 import { initSlack, slackSendMessage } from "./slack.js";
 import { checkStatus } from "./check-status.js";
+import { getSecret } from "./secrets.js";
 
 let timer: NodeJS.Timeout | null = null;
 
 async function main() {
-    const channelId = process.env.SLACK_CHANNEL_ID;
+    const channelId = getSecret('SLACK_CHANNEL_ID');
     if (!channelId) {
         throw new Error('missing SLACK_CHANNEL_ID env var');
     }

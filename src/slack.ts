@@ -1,11 +1,11 @@
-import 'dotenv/config';
 import { App, type StringIndexed } from '@slack/bolt';
+import { getSecret } from './secrets.js';
 
 let slack: App<StringIndexed> | null = null;
 export async function initSlack(): Promise<App<StringIndexed> | null> {
-    const token = process.env.SLACK_BOT_TOKEN;
-    const appToken = process.env.SLACK_APP_TOKEN;
-    const signingSecret = process.env.SLACK_SIGNING_SECRET;
+    const token = getSecret('SLACK_BOT_TOKEN');
+    const appToken = getSecret('SLACK_APP_TOKEN');
+    const signingSecret = getSecret('SLACK_SIGNING_SECRET');
 
     // if (process.env.NODE_ENV !== 'production') {
     //     return null;
