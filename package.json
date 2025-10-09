@@ -1,0 +1,32 @@
+{
+  "name": "external-monitor",
+  "version": "1.0.0",
+  "description": "Monitor spqr.app and send slack messages when it's down",
+  "homepage": "https://github.com/spqr-game/external-monitor#readme",
+  "bugs": {
+    "url": "https://github.com/spqr-game/external-monitor/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spqr-game/external-monitor.git"
+  },
+  "license": "MIT",
+  "author": "Chad Walker chad@cwalker.dev",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.7.0",
+    "@typescript-eslint/eslint-plugin": "^8.46.0",
+    "@typescript-eslint/parser": "^8.46.0",
+    "eslint": "^9.37.0",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@slack/bolt": "^4.5.0",
+    "dotenv": "^17.2.3"
+  }
+}
