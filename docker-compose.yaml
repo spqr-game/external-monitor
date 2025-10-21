@@ -8,6 +8,7 @@ services:
       SLACK_APP_TOKEN_FILE: /run/secrets/SLACK_APP_TOKEN
       SLACK_SIGNING_SECRET_FILE: /run/secrets/SLACK_SIGNING_SECRET
       SLACK_CHANNEL: "#dev"
+      SLACK_MENTION_USER: "U8ABDBD1P" # chad
     secrets:
       - SLACK_BOT_TOKEN
       - SLACK_APP_TOKEN
