@@ -9,7 +9,7 @@ export default [
   js.configs.recommended,
   ...tsPlugin.configs['flat/recommended-type-checked'],
   {
-    files: ['src/**/*.ts'],
+    files: ['src/**/*.ts', 'tests/**/*.ts'],
     languageOptions: {
       parser: tsParser,
       parserOptions: {

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A single-purpose Node service: poll `https://spqr.app/api/_health` every 5 minutes and post to Slack when the site goes down or recovers. Four source files, no framework, no HTTP server of its own.
+A single-purpose Node service: poll `https://spqr.app/api/_health` every 5 minutes and post to Slack when the site goes down or recovers. Five source files, no framework, no HTTP server of its own.
 
 ## Commands
 
@@ -13,6 +13,10 @@ npm install
 npm run lint       # eslint .
 npm run lint:fix   # eslint . --fix
 npm run typecheck  # tsc --noEmit (TypeScript 7)
+npm test           # vitest run
+npm run test:watch # vitest
+npx vitest run tests/monitor.test.ts          # a single file
+npx vitest run -t 'announces recovery'        # a single test by name
 npm run bundle     # esbuild -> dist/index.js
 npm run build      # typecheck, then bundle
 node dist/index.js # run (no start script)
@@ -22,11 +26,13 @@ node dist/index.js # run (no start script)
 
 Docker: `docker build -t external-monitor .` (multi-stage; runtime stage runs `node dist/index.js`).
 
-CI does not run lint or typecheck — `.github/workflows/docker-build.yml` only builds the image, and a `tsc` failure there surfaces as a failed Docker build. Run both locally.
+## Testing
 
-### Gap to know about
+Vitest, with tests in `tests/` rather than beside the source. Vitest is used instead of `node --test` for one hard reason: the source uses extensionless relative imports, which Node's own loader cannot resolve (`ERR_MODULE_NOT_FOUND`). Vitest resolves them through Vite/esbuild, matching how the app is actually built. Do not switch the runner to `node --test` without also solving that.
 
-**No test runner and no tests.** `npm test` is the default `exit 1` stub. Any new feature needing tests requires wiring up a runner first — `node --test` fits the zero-dep ESM setup.
+Nothing is mocked at the module level. `src/monitor.ts` takes its `check` and `notify` collaborators as parameters, so the alerting logic is tested with plain hand-written fakes. `checkStatus` is tested by stubbing global `fetch` via `vi.stubGlobal`, and `getSecret` against real temp files. Keep new code injectable in the same way rather than reaching for `vi.mock`.
+
+`getSecret` mutates `process.env` by design, so its tests snapshot and restore `process.env` around every case. Any new test that touches env must do the same or it will leak into others.
 
 ## Configuration
 
@@ -49,7 +55,7 @@ Every variable also accepts a `_FILE` suffix variant.
 
 - **Slack is optional at runtime.** `initSlack()` returns `null` unless all three Slack credentials are present; `slackSendMessage()` then logs what it *would* have sent and returns `false` instead of throwing. Partial credentials log a warning about the inconsistent state but still degrade. So the service runs end-to-end with no Slack setup at all — useful for local work, and easy to mistake for "messages sent" when reading logs.
 - **Bolt runs in socket mode** (`socketMode: true`), so no inbound webhook URL or public port is needed. The app is started only to obtain a `client` for `chat.postMessage`; there are no event listeners.
-- **Alert cadence is asymmetric.** The down message fires on *every* failed check (once per 5 min, indefinitely); the recovery message fires once, guarded by `lastState`. Changing this means touching the `lastState` logic in `src/index.ts`.
+- **Alert cadence is asymmetric.** The down message fires on *every* failed check (once per 5 min, indefinitely); the recovery message fires once, guarded by `lastState`. That logic lives in `createRunCheck` in `src/monitor.ts`, which owns `lastState` and starts it as "up" so a healthy first check is silent. `src/index.ts` only wires real collaborators into it and schedules it.
 - **`checkStatus()` conflates "unhealthy" and "unreachable"** — non-2xx, a 5s `AbortSignal.timeout`, and network errors all return `false`.
 - The interval is created after two startup messages are posted, so a crash during Slack init means no monitoring and a non-zero exit.
 - **Async work scheduled from a timer must handle its own rejections.** `setInterval` discards the returned promise, so an `async` callback turns any rejection into an unhandled rejection that never reaches `main()`'s catch and takes the process down. The check cycle is therefore a `runCheck` arrow function invoked with an explicit `.catch()`; `@typescript-eslint/no-misused-promises` enforces this.
@@ -88,6 +94,11 @@ Narrowing note: a `const` narrowed by an early guard keeps that narrowing inside
 
 ## Deploy
 
-`.github/workflows/docker-build.yml` builds on push/PR to `main` and pushes to `ghcr.io/spqr-game/external-monitor` (pushes skipped for PRs), tagging `latest` on the default branch.
+Two workflows:
+
+- `.github/workflows/ci.yml` runs lint, typecheck, test and build on Node 24 for PRs against `main` and pushes to `main`.
+- `.github/workflows/docker-build.yml` builds on push/PR to `main` and pushes to `ghcr.io/spqr-game/external-monitor` (pushes skipped for PRs), tagging `latest` on the default branch.
+
+CI uses `npm ci`, so `package-lock.json` must stay in sync with `package.json` or the run fails before any check.
 
 `docker-compose.yaml` runs the service as `spqr-check`, pulling that ghcr image and mounting the three Slack secrets from `spqr-secrets/*.txt`.

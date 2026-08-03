@@ -1,6 +1,7 @@
 import { initSlack, slackSendMessage } from './slack';
 import { checkStatus } from './check-status';
 import { getSecret } from './secrets';
+import { createRunCheck } from './monitor';
 
 let timer: NodeJS.Timeout | null = null;
 
@@ -17,25 +18,22 @@ async function main() {
   await initSlack();
   console.log('Slack initialized.');
   console.log('Starting status checks...');
-  let lastState = true;
   await slackSendMessage(channel, 'external-monitor starting up and checking status...');
   if (mentionUserId) {
     await slackSendMessage(channel, `Will mention <@${mentionUserId}> when spqr.app goes down.`);
   }
-  const runCheck = async (): Promise<void> => {
-    console.log('checking status...');
-    const ok = await checkStatus();
-    if (ok) {
-      if (!lastState) {
-        await slackSendMessage(channel, ':white_check_mark: spqr.app is back online!');
-      }
-    } else {
-      await slackSendMessage(channel, `:warning: ${mentionText}spqr.app seems to be down! :warning:`);
-    }
-    lastState = ok;
-  };
+  const runCheck = createRunCheck({
+    check: checkStatus,
+    // slackSendMessage's boolean says whether Slack was configured at all;
+    // the monitor has nothing to do with that, so it is discarded here.
+    notify: async text => {
+      await slackSendMessage(channel, text);
+    },
+    mentionText,
+  });
 
   timer = setInterval(() => {
+    console.log('checking status...');
     // setInterval ignores the returned promise, so a rejection here would be
     // an unhandled rejection rather than reaching main()'s catch.
     runCheck().catch(err => {
