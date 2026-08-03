@@ -12,10 +12,13 @@ A single-purpose Node service: poll `https://spqr.app/api/_health` every 5 minut
 npm install
 npm run lint       # eslint .
 npm run lint:fix   # eslint . --fix
-npm run typecheck  # tsc --noEmit
-npm run build      # tsc -> dist/
+npm run typecheck  # tsc --noEmit (TypeScript 7)
+npm run bundle     # esbuild -> dist/index.js
+npm run build      # typecheck, then bundle
 node dist/index.js # run (no start script)
 ```
+
+**esbuild does the emit, not `tsc`.** `tsconfig.json` sets `noEmit`, so `tsc` only type-checks. `npm run bundle` bundles `src/` into a single `dist/index.js` with `--packages=external`, which keeps `@slack/bolt`, `dotenv` and node builtins as real imports resolved from `node_modules` at runtime — the runtime Docker stage's `npm install --production` is what supplies them. Do not bundle dependencies in; Bolt has dynamic requires.
 
 Docker: `docker build -t external-monitor .` (multi-stage; runtime stage runs `node dist/index.js`).
 
@@ -57,11 +60,27 @@ Every variable also accepts a `_FILE` suffix variant.
 - No `any`. `@typescript-eslint/no-explicit-any` is an error.
 - `@typescript-eslint/consistent-type-imports` is on, so type-only imports must say so.
 
-`tsconfig.json` is NodeNext ESM with `"type": "module"`, and stricter than default:
+- Relative imports carry **no file extension** (`./slack`, not `./slack.js` or `./slack.ts`). This only works because `moduleResolution` is `bundler` and esbuild resolves them at build time — Node's own ESM loader requires an extension and would fail with `ERR_MODULE_NOT_FOUND`. Anything that runs `src/` directly through Node rather than through esbuild will break on these imports.
 
-- Relative imports **must** carry the `.js` extension even when importing a `.ts` file (`./slack.js`).
+`tsconfig.json` is ESM with `"type": "module"`, and stricter than default:
+
+- `module: esnext`, `moduleResolution: bundler`, `noEmit: true`.
 - `verbatimModuleSyntax` — type-only imports need `import type` / inline `type` (see `import { App, type StringIndexed }`).
 - `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noUnusedLocals`, `noUnusedParameters` are all on.
+
+### TypeScript 6 and 7 side by side
+
+typescript-eslint has no TS 7 support and *hard-errors at load* against it, so the two are installed side by side via npm aliases:
+
+```json
+"@typescript/native": "npm:typescript@^7.0.2",
+"typescript": "npm:@typescript/typescript6@^6.0.2"
+```
+
+- `tsc` is TypeScript 7 (from `@typescript/native`) and is what `typecheck` runs.
+- `tsc6` is TypeScript 6, and is what typescript-eslint picks up when it imports `typescript`.
+
+Type-checking and linting therefore run on two different compiler versions. Collapse this back to a single `typescript` dependency once typescript-eslint ships TS 7 support ([tracking issue](https://github.com/typescript-eslint/typescript-eslint/issues/10940)). Do not "simplify" the aliases before then — pointing the `typescript` name at 7 makes `npm run lint` fail outright.
 
 ESLint uses type-aware rules (`projectService`), so it needs a valid `tsconfig.json` and will be slower than a syntax-only lint.
 

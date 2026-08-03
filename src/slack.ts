@@ -1,5 +1,5 @@
 import { App, type StringIndexed } from '@slack/bolt';
-import { getSecret } from './secrets.js';
+import { getSecret } from './secrets';
 
 let slack: App<StringIndexed> | null = null;
 export async function initSlack(): Promise<App<StringIndexed> | null> {

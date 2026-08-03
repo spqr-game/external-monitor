@@ -1,6 +1,6 @@
-import { initSlack, slackSendMessage } from "./slack.js";
-import { checkStatus } from "./check-status.js";
-import { getSecret } from "./secrets.js";
+import { initSlack, slackSendMessage } from './slack';
+import { checkStatus } from './check-status';
+import { getSecret } from './secrets';
 
 let timer: NodeJS.Timeout | null = null;
 
