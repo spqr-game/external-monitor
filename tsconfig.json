@@ -1,8 +1,9 @@
 {
   // Visit https://aka.ms/tsconfig to read more about this file
+  // rootDir is intentionally unset: nothing is emitted from here (esbuild does
+  // that), and tests/ lives outside src/.
+  "include": ["src", "tests"],
   "compilerOptions": {
-    // File Layout
-    "rootDir": "./src",
 
     // Environment Settings
     // See also https://aka.ms/tsconfig/module
