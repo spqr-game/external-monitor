@@ -22,7 +22,7 @@ async function main() {
     if (mentionUserId) {
         await slackSendMessage(channel, `Will mention <@${mentionUserId}> when spqr.app goes down.`);
     }
-    timer = setInterval(async () => {
+    const runCheck = async (): Promise<void> => {
         console.log('checking status...');
         const ok = await checkStatus();
         if (ok) {
@@ -33,6 +33,14 @@ async function main() {
             await slackSendMessage(channel, `:warning: ${mentionText}spqr.app seems to be down! :warning:`);
         }
         lastState = ok;
+    };
+
+    timer = setInterval(() => {
+        // setInterval ignores the returned promise, so a rejection here would be
+        // an unhandled rejection rather than reaching main()'s catch.
+        runCheck().catch(err => {
+            console.error('status check cycle failed:', err);
+        });
     }, 5 * 60 * 1000);
 }
 
