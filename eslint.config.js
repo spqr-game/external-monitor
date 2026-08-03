@@ -19,7 +19,7 @@ export default [
     },
     rules: {
       semi: ['error', 'always'],
-      indent: ['error', 4],
+      indent: ['error', 2],
       '@typescript-eslint/consistent-type-imports': 'error',
       '@typescript-eslint/no-explicit-any': 'error',
     },
