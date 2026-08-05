@@ -4,7 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A single-purpose Node service: poll `https://spqr.app/api/_health` every 5 minutes and post to Slack when the site goes down or recovers. Five source files, no framework, no HTTP server of its own.
+A single-purpose Node service: poll `https://spqr.app/api/_health` every 5
+minutes and notify when the site goes down or recovers. Slack, ntfy.sh and a
+generic JSON webhook are interchangeable backends behind one contract.
+Thirteen source files, no framework, no HTTP server of its own.
 
 ## Commands
 
@@ -34,6 +37,18 @@ Nothing is mocked at the module level. `src/monitor.ts` takes its `check` and `n
 
 `getSecret` mutates `process.env` by design, so its tests snapshot and restore `process.env` around every case. Any new test that touches env must do the same or it will leak into others.
 
+`render()` on every notifier is a pure function from event to payload, so
+rendering is asserted directly with no `fetch` stubbing. Because `render` is
+`protected`, tests reach it through a one-method subclass rather than by
+loosening its visibility. Delivery is covered separately with `stubFetch` from
+`tests/helpers/stub-fetch.ts`, and Slack with an injected fake `connect` that
+resolves a fake `MessagePoster`.
+
+No test may open a real network connection. `SlackNotifier.fromEnv()` is safe
+to call in a test because it does not connect; calling `send()` on the notifier
+it returns would, so the `createNotifiers` and `fromEnv` suites assert on
+`name` and on `render` (borrowed through `ProbeSlack`) instead.
+
 ## Configuration
 
 All config comes through `getSecret()` in `src/secrets.ts`, which resolves in this order:
@@ -45,20 +60,93 @@ All config comes through `getSecret()` in `src/secrets.ts`, which resolves in th
 
 | Name | Required | Notes |
 | --- | --- | --- |
-| `SLACK_CHANNEL` | yes | Missing throws at startup. Channel name or ID, e.g. `#dev`. |
-| `SLACK_BOT_TOKEN` / `SLACK_APP_TOKEN` / `SLACK_SIGNING_SECRET` | all-or-nothing | See degraded mode below. |
-| `SLACK_MENTION_USER` | no | User ID prepended as `<@id>` to down alerts only. |
+| `SLACK_CHANNEL` | for Slack | Channel name or ID, e.g. `#dev`. Missing means Slack sits out; it no longer throws. |
+| `SLACK_BOT_TOKEN` / `SLACK_APP_TOKEN` / `SLACK_SIGNING_SECRET` | for Slack | All three or none. Partial config warns. |
+| `SLACK_MENTION_USER` | no | User ID mentioned in down alerts, and named in the startup message. |
+| `NTFY_TOPIC` | for ntfy | Presence activates the ntfy backend. |
+| `NTFY_SERVER` | no | Defaults to `https://ntfy.sh`. Trailing slashes are trimmed. |
+| `NTFY_TOKEN` | no | Sent as `Authorization: Bearer`. |
+| `WEBHOOK_URL` | for webhook | Presence activates the webhook backend. Must be an absolute URL; an unparseable value logs an error at startup and disables the backend. |
+| `WEBHOOK_TOKEN` | no | Sent as `Authorization: Bearer`. |
 
-Every variable also accepts a `_FILE` suffix variant.
+Every variable also accepts a `_FILE` suffix variant. No backend is required:
+with none configured the service warns loudly at startup, logs each event it
+would have sent, and keeps monitoring.
 
 ## Architecture notes
 
-- **Slack is optional at runtime.** `initSlack()` returns `null` unless all three Slack credentials are present; `slackSendMessage()` then logs what it *would* have sent and returns `false` instead of throwing. Partial credentials log a warning about the inconsistent state but still degrade. So the service runs end-to-end with no Slack setup at all — useful for local work, and easy to mistake for "messages sent" when reading logs.
-- **Bolt runs in socket mode** (`socketMode: true`), so no inbound webhook URL or public port is needed. The app is started only to obtain a `client` for `chat.postMessage`; there are no event listeners.
-- **Alert cadence is asymmetric.** The down message fires on *every* failed check (once per 5 min, indefinitely); the recovery message fires once, guarded by `lastState`. That logic lives in `createRunCheck` in `src/monitor.ts`, which owns `lastState` and starts it as "up" so a healthy first check is silent. `src/index.ts` only wires real collaborators into it and schedules it.
-- **`checkStatus()` conflates "unhealthy" and "unreachable"** — non-2xx, a 5s `AbortSignal.timeout`, and network errors all return `false`.
-- The interval is created after two startup messages are posted, so a crash during Slack init means no monitoring and a non-zero exit.
-- **Async work scheduled from a timer must handle its own rejections.** `setInterval` discards the returned promise, so an `async` callback turns any rejection into an unhandled rejection that never reaches `main()`'s catch and takes the process down. The check cycle is therefore a `runCheck` arrow function invoked with an explicit `.catch()`; `@typescript-eslint/no-misused-promises` enforces this.
+- **Notifications go through a contract, not through Slack.** `src/monitor.ts`
+  emits a `MonitorEvent` (`kind` of `startup` / `down` / `up`, plus `target` and
+  `at`); each backend in `src/notifications/` renders that event for its own
+  channel. Adding a backend means extending `Notifier<TPayload>`, adding a
+  `static fromEnv()`, and one line in `createNotifiers()`. Nothing else changes.
+- **`render`/`deliver` are `protected`, and must stay that way.** TypeScript
+  compares method parameters bivariantly, which is what lets
+  `Notifier<Payload>[]` hold backends with different payload types without
+  erasing anything to `unknown`. That same bivariance means a *public*
+  `deliver()` could be called with the wrong payload type and still compile,
+  then fail at runtime. Protected access makes it unreachable, because `send()`
+  is the only public entry point. `Payload` carries `summary()` for the same
+  class of reason: an empty abstract class is a decorative bound, since
+  TypeScript is structural and any object would satisfy it.
+- **Dispatch fails only when every backend fails.** `createDispatch` uses
+  `Promise.allSettled` and throws an `AggregateError` only if none succeeded. A
+  rejection leaves `lastState` unadvanced in `createRunCheck`, so a lost
+  recovery is retried next cycle; resolving after a partial failure is what
+  stops healthy channels getting a duplicate recovery. Individual failures are
+  logged **only on the resolving path** — when everything failed the
+  `AggregateError` carries them to `index.ts`, which logs them there, and
+  logging in both places produced two stack dumps per notifier per cycle for as
+  long as an outage lasted. Note that `Promise.allSettled([]).every(rejected)`
+  is `true`, so an empty notifier list short-circuits before that check; that
+  branch logs the event's kind and target, which is the only record a
+  deployment with no backends gets.
+- **Nothing in startup blocks on the network.** `createNotifiers()` is
+  synchronous, and every `fromEnv()` reads config only. Bolt's socket-mode
+  `app.start()` retries essentially without bound, so awaiting a Slack
+  connection at startup could hang `main()` forever — no interval created,
+  nothing monitored, container apparently healthy.
+- **Alert cadence is asymmetric.** The down event fires on *every* failed check
+  (once per 5 min, indefinitely); the recovery fires once, guarded by
+  `lastState` in `createRunCheck`. The startup event is emitted by
+  `src/index.ts`, not the monitor, and a failed startup announcement is logged
+  rather than fatal.
+- **Bolt is confined to `src/notifications/slack-client.ts`**, which starts it
+  in socket mode (no inbound webhook URL or public port) and returns a
+  `MessagePoster`. `SlackNotifier` takes an injected `connect: () =>
+  Promise<MessagePoster | null>` rather than a live poster, which is why the
+  Slack message rendering is testable without Bolt.
+- **Slack connects lazily and reconnects.** `SlackNotifier.fromEnv()` is
+  synchronous and never connects; `deliver()` calls `connect` on first use and
+  caches the poster. A failed connect throws, dispatch logs it, the poster
+  stays unset, and the next notification tries again — so a container that
+  booted during a Slack outage heals itself instead of sitting Slack out for
+  the life of the process. `startSlack` passes `clientOptions: { timeout:
+  10_000, retryConfig: { retries: 1 } }`; without it `WebClient` defaults to no
+  timeout and ~30 minutes of retries, long enough for one Slack call to outlast
+  the 5-minute interval, overlap the next cycle and write `lastState` out of
+  order.
+- **Webhook URLs are host-only in every string that reaches a log.** They
+  routinely carry a secret in the path. `WebhookPayload.summary()` reports only
+  the host, and so does the error `postWithTimeout` throws — that error becomes
+  the `cause` of the wrapper from `Notifier.send()`, which is `console.error`'d,
+  and Node prints `[cause]` chains, so a full URL there would land in `docker
+  logs` just the same. Both go through `urlHost()` in `http.ts`, which falls
+  back to `<invalid-url>` rather than throwing: `summary()` runs inside
+  `send()`'s catch, where a second throw would destroy the original cause.
+  `WebhookNotifier.fromEnv()` also rejects an unparseable `WEBHOOK_URL` at boot
+  (logging that it is invalid, never the value) so it fails loudly once instead
+  of silently every five minutes.
+- **ntfy titles must stay ASCII.** ntfy transmits the title as an HTTP header
+  value, so the iconography lives in `Tags`, not in the title text.
+- **`checkStatus()` conflates "unhealthy" and "unreachable"** — non-2xx, a 5s
+  `AbortSignal.timeout`, and network errors all return `false`.
+- **Async work scheduled from a timer must handle its own rejections.**
+  `setInterval` discards the returned promise, so an `async` callback turns any
+  rejection into an unhandled rejection that never reaches `main()`'s catch and
+  takes the process down. The check cycle is therefore a `runCheck` arrow
+  invoked with an explicit `.catch()`; `@typescript-eslint/no-misused-promises`
+  enforces this.
 
 ## Conventions
 

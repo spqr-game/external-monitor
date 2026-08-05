@@ -1,36 +1,24 @@
-import { initSlack, slackSendMessage } from './slack';
-import { checkStatus } from './check-status';
-import { getSecret } from './secrets';
+import { checkStatus, HEALTH_URL } from './check-status';
 import { createRunCheck } from './monitor';
+import { createDispatch, createNotifiers } from './notifications/dispatch';
+
+const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 let timer: NodeJS.Timeout | null = null;
 
 async function main() {
-  const channel = getSecret('SLACK_CHANNEL');
-  if (!channel) {
-    throw new Error('missing SLACK_CHANNEL env var');
-  }
-  const mentionUserId = getSecret('SLACK_MENTION_USER');
-  let mentionText = '';
-  if (mentionUserId) {
-    mentionText = `Hey <@${mentionUserId}>!  `;
-  }
-  await initSlack();
-  console.log('Slack initialized.');
-  console.log('Starting status checks...');
-  await slackSendMessage(channel, 'external-monitor starting up and checking status...');
-  if (mentionUserId) {
-    await slackSendMessage(channel, `Will mention <@${mentionUserId}> when spqr.app goes down.`);
-  }
-  const runCheck = createRunCheck({
-    check: checkStatus,
-    // slackSendMessage's boolean says whether Slack was configured at all;
-    // the monitor has nothing to do with that, so it is discarded here.
-    notify: async text => {
-      await slackSendMessage(channel, text);
-    },
-    mentionText,
+  // Synchronous: no backend may block startup on a network call.
+  const notifiers = createNotifiers();
+  const dispatch = createDispatch(notifiers);
+
+  // A failed startup announcement must not stop the service from monitoring,
+  // so this rejection is logged rather than reaching main()'s catch.
+  await dispatch({ kind: 'startup', target: HEALTH_URL, at: new Date() }).catch(err => {
+    console.error('startup notification failed:', err);
   });
+
+  console.log('Starting status checks...');
+  const runCheck = createRunCheck({ check: checkStatus, notify: dispatch, target: HEALTH_URL });
 
   timer = setInterval(() => {
     console.log('checking status...');
@@ -39,7 +27,7 @@ async function main() {
     runCheck().catch(err => {
       console.error('status check cycle failed:', err);
     });
-  }, 5 * 60 * 1000);
+  }, CHECK_INTERVAL_MS);
 }
 
 main().catch(err => {
