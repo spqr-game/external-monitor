@@ -8,11 +8,14 @@ import { WebhookNotifier } from './webhook';
 /**
  * Builds every backend whose config is present. A backend with no config sits
  * out silently; partial config warns from inside that backend's fromEnv.
+ *
+ * Synchronous on purpose: nothing here may block startup on a network call.
+ * Slack connects lazily on its first delivery instead.
  */
-export async function createNotifiers(): Promise<Notifier<Payload>[]> {
+export function createNotifiers(): Notifier<Payload>[] {
   const notifiers: Notifier<Payload>[] = [];
 
-  const slack = await SlackNotifier.fromEnv();
+  const slack = SlackNotifier.fromEnv();
   if (slack) {
     notifiers.push(slack);
   }
@@ -46,8 +49,11 @@ export async function createNotifiers(): Promise<Notifier<Payload>[]> {
 export function createDispatch(notifiers: readonly Notifier<Payload>[]): Dispatch {
   return async (event: MonitorEvent): Promise<void> => {
     // Promise.allSettled([]).every(rejected) is true, so without this an
-    // unconfigured deployment would throw on every cycle.
+    // unconfigured deployment would throw on every cycle. Log the event here:
+    // it is the only record a deployment with no backends ever gets, and the
+    // startup warning promises exactly that.
     if (notifiers.length === 0) {
+      console.log(`no notifiers configured; ${event.kind} event for ${event.target} not sent`);
       return;
     }
 
@@ -56,15 +62,19 @@ export function createDispatch(notifiers: readonly Notifier<Payload>[]): Dispatc
       .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
       .map(r => r.reason as unknown);
 
-    for (const err of errors) {
-      console.error('notifier failed:', err);
-    }
-
+    // Only logged on the path that resolves. When everything failed the
+    // AggregateError carries these to the caller, which logs them there —
+    // logging both places means two stack dumps per notifier per cycle for as
+    // long as the outage lasts.
     if (errors.length === notifiers.length) {
       throw new AggregateError(
         errors,
         `all ${notifiers.length} notifiers failed to send the ${event.kind} event`,
       );
+    }
+
+    for (const err of errors) {
+      console.error('notifier failed:', err);
     }
   };
 }

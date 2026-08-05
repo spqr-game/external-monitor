@@ -41,7 +41,13 @@ Nothing is mocked at the module level. `src/monitor.ts` takes its `check` and `n
 rendering is asserted directly with no `fetch` stubbing. Because `render` is
 `protected`, tests reach it through a one-method subclass rather than by
 loosening its visibility. Delivery is covered separately with `stubFetch` from
-`tests/helpers/stub-fetch.ts`, and Slack with an injected fake `MessagePoster`.
+`tests/helpers/stub-fetch.ts`, and Slack with an injected fake `connect` that
+resolves a fake `MessagePoster`.
+
+No test may open a real network connection. `SlackNotifier.fromEnv()` is safe
+to call in a test because it does not connect; calling `send()` on the notifier
+it returns would, so the `createNotifiers` and `fromEnv` suites assert on
+`name` and on `render` (borrowed through `ProbeSlack`) instead.
 
 ## Configuration
 
@@ -60,11 +66,12 @@ All config comes through `getSecret()` in `src/secrets.ts`, which resolves in th
 | `NTFY_TOPIC` | for ntfy | Presence activates the ntfy backend. |
 | `NTFY_SERVER` | no | Defaults to `https://ntfy.sh`. Trailing slashes are trimmed. |
 | `NTFY_TOKEN` | no | Sent as `Authorization: Bearer`. |
-| `WEBHOOK_URL` | for webhook | Presence activates the webhook backend. |
+| `WEBHOOK_URL` | for webhook | Presence activates the webhook backend. Must be an absolute URL; an unparseable value logs an error at startup and disables the backend. |
 | `WEBHOOK_TOKEN` | no | Sent as `Authorization: Bearer`. |
 
 Every variable also accepts a `_FILE` suffix variant. No backend is required:
-with none configured the service warns loudly at startup and keeps monitoring.
+with none configured the service warns loudly at startup, logs each event it
+would have sent, and keeps monitoring.
 
 ## Architecture notes
 
@@ -83,12 +90,22 @@ with none configured the service warns loudly at startup and keeps monitoring.
   class of reason: an empty abstract class is a decorative bound, since
   TypeScript is structural and any object would satisfy it.
 - **Dispatch fails only when every backend fails.** `createDispatch` uses
-  `Promise.allSettled`, logs each failure, and throws an `AggregateError` only
-  if none succeeded. A rejection leaves `lastState` unadvanced in
-  `createRunCheck`, so a lost recovery is retried next cycle; resolving after a
-  partial failure is what stops healthy channels getting a duplicate recovery.
-  Note that `Promise.allSettled([]).every(rejected)` is `true`, so an empty
-  notifier list short-circuits before that check.
+  `Promise.allSettled` and throws an `AggregateError` only if none succeeded. A
+  rejection leaves `lastState` unadvanced in `createRunCheck`, so a lost
+  recovery is retried next cycle; resolving after a partial failure is what
+  stops healthy channels getting a duplicate recovery. Individual failures are
+  logged **only on the resolving path** — when everything failed the
+  `AggregateError` carries them to `index.ts`, which logs them there, and
+  logging in both places produced two stack dumps per notifier per cycle for as
+  long as an outage lasted. Note that `Promise.allSettled([]).every(rejected)`
+  is `true`, so an empty notifier list short-circuits before that check; that
+  branch logs the event's kind and target, which is the only record a
+  deployment with no backends gets.
+- **Nothing in startup blocks on the network.** `createNotifiers()` is
+  synchronous, and every `fromEnv()` reads config only. Bolt's socket-mode
+  `app.start()` retries essentially without bound, so awaiting a Slack
+  connection at startup could hang `main()` forever — no interval created,
+  nothing monitored, container apparently healthy.
 - **Alert cadence is asymmetric.** The down event fires on *every* failed check
   (once per 5 min, indefinitely); the recovery fires once, guarded by
   `lastState` in `createRunCheck`. The startup event is emitted by
@@ -96,12 +113,30 @@ with none configured the service warns loudly at startup and keeps monitoring.
   rather than fatal.
 - **Bolt is confined to `src/notifications/slack-client.ts`**, which starts it
   in socket mode (no inbound webhook URL or public port) and returns a
-  `MessagePoster`. `SlackNotifier` takes that poster injected, which is why the
-  Slack message rendering is testable without Bolt. If Bolt fails to start,
-  `startSlack` returns `null` and Slack sits out.
-- **`WebhookPayload.summary()` reports only the URL host**, deliberately:
-  webhook URLs routinely carry a secret in the path, and `summary()` is written
-  to log lines.
+  `MessagePoster`. `SlackNotifier` takes an injected `connect: () =>
+  Promise<MessagePoster | null>` rather than a live poster, which is why the
+  Slack message rendering is testable without Bolt.
+- **Slack connects lazily and reconnects.** `SlackNotifier.fromEnv()` is
+  synchronous and never connects; `deliver()` calls `connect` on first use and
+  caches the poster. A failed connect throws, dispatch logs it, the poster
+  stays unset, and the next notification tries again — so a container that
+  booted during a Slack outage heals itself instead of sitting Slack out for
+  the life of the process. `startSlack` passes `clientOptions: { timeout:
+  10_000, retryConfig: { retries: 1 } }`; without it `WebClient` defaults to no
+  timeout and ~30 minutes of retries, long enough for one Slack call to outlast
+  the 5-minute interval, overlap the next cycle and write `lastState` out of
+  order.
+- **Webhook URLs are host-only in every string that reaches a log.** They
+  routinely carry a secret in the path. `WebhookPayload.summary()` reports only
+  the host, and so does the error `postWithTimeout` throws — that error becomes
+  the `cause` of the wrapper from `Notifier.send()`, which is `console.error`'d,
+  and Node prints `[cause]` chains, so a full URL there would land in `docker
+  logs` just the same. Both go through `urlHost()` in `http.ts`, which falls
+  back to `<invalid-url>` rather than throwing: `summary()` runs inside
+  `send()`'s catch, where a second throw would destroy the original cause.
+  `WebhookNotifier.fromEnv()` also rejects an unparseable `WEBHOOK_URL` at boot
+  (logging that it is invalid, never the value) so it fails loudly once instead
+  of silently every five minutes.
 - **ntfy titles must stay ASCII.** ntfy transmits the title as an HTTP header
   value, so the iconography lives in `Tags`, not in the title text.
 - **`checkStatus()` conflates "unhealthy" and "unreachable"** — non-2xx, a 5s

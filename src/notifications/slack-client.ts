@@ -35,6 +35,12 @@ export function slackCredsFromEnv(): SlackCredentials | null {
  * Starts Bolt in socket mode and returns a poster, or null if the start
  * fails. Socket mode means no inbound webhook URL or public port is needed;
  * the app exists only to obtain a client for chat.postMessage.
+ *
+ * clientOptions bounds how long a post can take. WebClient defaults to no
+ * timeout and roughly 30 minutes of retries, which would let one Slack call
+ * outlast the 5-minute check interval, overlap the next cycle and write
+ * lastState out of order. ntfy and webhook are capped at 5s by
+ * postWithTimeout; this keeps Slack in the same order of magnitude.
  */
 export async function startSlack(creds: SlackCredentials): Promise<MessagePoster | null> {
   const app: App<StringIndexed> = new App({
@@ -42,6 +48,7 @@ export async function startSlack(creds: SlackCredentials): Promise<MessagePoster
     appToken: creds.appToken,
     signingSecret: creds.signingSecret,
     socketMode: true,
+    clientOptions: { timeout: 10_000, retryConfig: { retries: 1 } },
   });
 
   try {

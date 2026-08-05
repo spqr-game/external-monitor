@@ -17,11 +17,17 @@ export class SlackPayload extends Payload {
   }
 }
 
+/** Opens a Slack connection on demand, or resolves null if it cannot. */
+export type SlackConnect = () => Promise<MessagePoster | null>;
+
 export class SlackNotifier extends Notifier<SlackPayload> {
   readonly name = 'slack';
 
+  /** Cached after the first successful connect; null until then. */
+  private poster: MessagePoster | null = null;
+
   constructor(
-    private readonly poster: MessagePoster,
+    private readonly connect: SlackConnect,
     private readonly channel: string,
     private readonly mentionUserId: string | null,
   ) {
@@ -29,10 +35,13 @@ export class SlackNotifier extends Notifier<SlackPayload> {
   }
 
   /**
-   * Async because Slack has to start Bolt before it can post. Config is
-   * checked first so a misconfigured Slack never opens a socket.
+   * Synchronous, and deliberately does not connect. Bolt's socket-mode
+   * app.start() retries essentially without bound, so awaiting it at startup
+   * could hang main() forever — no interval, nothing monitored. Connecting
+   * lazily also means a container that booted during a Slack outage
+   * self-heals: deliver() retries the connect on the next cycle.
    */
-  static async fromEnv(): Promise<SlackNotifier | null> {
+  static fromEnv(): SlackNotifier | null {
     const channel = getSecret('SLACK_CHANNEL');
     const creds = slackCredsFromEnv();
     if (!creds) {
@@ -42,11 +51,7 @@ export class SlackNotifier extends Notifier<SlackPayload> {
       console.error('slack credentials are set but SLACK_CHANNEL is missing; slack disabled');
       return null;
     }
-    const poster = await startSlack(creds);
-    if (!poster) {
-      return null;
-    }
-    return new SlackNotifier(poster, channel, getSecret('SLACK_MENTION_USER'));
+    return new SlackNotifier(() => startSlack(creds), channel, getSecret('SLACK_MENTION_USER'));
   }
 
   protected render(event: MonitorEvent): SlackPayload {
@@ -70,7 +75,25 @@ export class SlackNotifier extends Notifier<SlackPayload> {
     }
   }
 
-  protected deliver(payload: SlackPayload): Promise<void> {
-    return this.poster({ channel: payload.channel, text: payload.text });
+  protected async deliver(payload: SlackPayload): Promise<void> {
+    const poster = await this.posterOrThrow();
+    await poster({ channel: payload.channel, text: payload.text });
+  }
+
+  /**
+   * Connects on first use and caches the result. A failed connect throws so
+   * dispatch logs it and leaves the poster unset — the next notification tries
+   * again, which is how a boot-time Slack outage heals itself.
+   */
+  private async posterOrThrow(): Promise<MessagePoster> {
+    if (this.poster) {
+      return this.poster;
+    }
+    const poster = await this.connect();
+    if (!poster) {
+      throw new Error('could not connect to slack');
+    }
+    this.poster = poster;
+    return poster;
   }
 }

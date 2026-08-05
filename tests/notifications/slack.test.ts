@@ -28,10 +28,19 @@ class ProbeSlack extends SlackNotifier {
   probe(e: MonitorEvent) {
     return this.render(e);
   }
+
+  /**
+   * Renders with a notifier the test did not construct — fromEnv() returns a
+   * plain SlackNotifier, and render() stays protected. Borrowing the one probe
+   * method is narrower than widening visibility.
+   */
+  static renderOf(n: SlackNotifier, e: MonitorEvent) {
+    return ProbeSlack.prototype.probe.call(n as ProbeSlack, e);
+  }
 }
 
 function notifier(mentionUserId: string | null = null, poster: MessagePoster = () => Promise.resolve()) {
-  return new ProbeSlack(poster, '#dev', mentionUserId);
+  return new ProbeSlack(() => Promise.resolve(poster), '#dev', mentionUserId);
 }
 
 describe('SlackNotifier.render', () => {
@@ -97,6 +106,75 @@ describe('SlackNotifier.send', () => {
   });
 });
 
+describe('SlackNotifier lazy connection', () => {
+  test('does not connect until the first send', () => {
+    let connects = 0;
+    new SlackNotifier(
+      () => {
+        connects += 1;
+        return Promise.resolve(() => Promise.resolve());
+      },
+      '#dev',
+      null,
+    );
+    expect(connects).toBe(0);
+  });
+
+  test('connects once and reuses the poster across sends', async () => {
+    let connects = 0;
+    const { posted, poster } = fakePoster();
+    const n = new SlackNotifier(
+      () => {
+        connects += 1;
+        return Promise.resolve(poster);
+      },
+      '#dev',
+      null,
+    );
+    await n.send(event('down'));
+    await n.send(event('up'));
+    expect(connects).toBe(1);
+    expect(posted).toHaveLength(2);
+  });
+
+  test('throws when the connection cannot be established', async () => {
+    const n = new SlackNotifier(() => Promise.resolve(null), '#dev', null);
+    await expect(n.send(event('down'))).rejects.toThrow('slack failed sending to slack #dev');
+  });
+
+  test('keeps the failed-connect reason as cause', async () => {
+    const n = new SlackNotifier(() => Promise.resolve(null), '#dev', null);
+    await expect(n.send(event('down'))).rejects.toMatchObject({
+      cause: expect.objectContaining({ message: 'could not connect to slack' }) as unknown,
+    });
+  });
+
+  test('propagates a rejecting connect', async () => {
+    const boom = new Error('socket mode handshake failed');
+    const n = new SlackNotifier(() => Promise.reject(boom), '#dev', null);
+    await expect(n.send(event('down'))).rejects.toMatchObject({ cause: boom });
+  });
+
+  // The whole point of Fix 2: a container that booted during a Slack outage
+  // must heal itself rather than sitting out for the life of the process.
+  test('retries the connection on the next send after a failure', async () => {
+    const { posted, poster } = fakePoster();
+    let attempts = 0;
+    const n = new SlackNotifier(
+      () => {
+        attempts += 1;
+        return Promise.resolve(attempts === 1 ? null : poster);
+      },
+      '#dev',
+      null,
+    );
+    await expect(n.send(event('down'))).rejects.toThrow();
+    await n.send(event('up'));
+    expect(attempts).toBe(2);
+    expect(posted).toEqual([{ channel: '#dev', text: ':white_check_mark: spqr.app is back online!' }]);
+  });
+});
+
 describe('slackCredsFromEnv', () => {
   let envBackup: NodeJS.ProcessEnv;
 
@@ -154,19 +232,46 @@ describe('SlackNotifier.fromEnv', () => {
     vi.restoreAllMocks();
   });
 
-  // Neither case may start Bolt, which is why these are safe to run with no
-  // network: fromEnv checks config first and returns before startSlack().
-  test('returns null when SLACK_CHANNEL is missing, without starting Bolt', async () => {
+  // No case here may open a socket: fromEnv is synchronous and never connects,
+  // so even the success case is safe to run with no network.
+  test('returns null when SLACK_CHANNEL is missing', () => {
     process.env.SLACK_BOT_TOKEN = 'xoxb-1';
     process.env.SLACK_APP_TOKEN = 'xapp-1';
     process.env.SLACK_SIGNING_SECRET = 'sig';
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    await expect(SlackNotifier.fromEnv()).resolves.toBeNull();
+    expect(SlackNotifier.fromEnv()).toBeNull();
     expect(spy).toHaveBeenCalled();
   });
 
-  test('returns null when credentials are missing', async () => {
+  test('returns null when credentials are missing', () => {
     process.env.SLACK_CHANNEL = '#dev';
-    await expect(SlackNotifier.fromEnv()).resolves.toBeNull();
+    expect(SlackNotifier.fromEnv()).toBeNull();
+  });
+
+  test('builds a notifier without connecting when fully configured', () => {
+    process.env.SLACK_CHANNEL = '#dev';
+    process.env.SLACK_BOT_TOKEN = 'xoxb-1';
+    process.env.SLACK_APP_TOKEN = 'xapp-1';
+    process.env.SLACK_SIGNING_SECRET = 'sig';
+    // send() is deliberately never called here: that would open a real socket.
+    const n = SlackNotifier.fromEnv();
+    expect(n).toBeInstanceOf(SlackNotifier);
+    expect(n?.name).toBe('slack');
+  });
+
+  test('renders with the channel and mention taken from the environment', () => {
+    process.env.SLACK_CHANNEL = '#ops';
+    process.env.SLACK_BOT_TOKEN = 'xoxb-1';
+    process.env.SLACK_APP_TOKEN = 'xapp-1';
+    process.env.SLACK_SIGNING_SECRET = 'sig';
+    process.env.SLACK_MENTION_USER = MENTION;
+    const n = SlackNotifier.fromEnv();
+    if (!n) {
+      expect.unreachable('fromEnv should have built a notifier');
+    }
+    // Reach render through the probe rather than send(), which would connect.
+    const p = ProbeSlack.renderOf(n, event('down'));
+    expect(p.channel).toBe('#ops');
+    expect(p.text).toContain(`<@${MENTION}>`);
   });
 });

@@ -7,7 +7,8 @@ const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 let timer: NodeJS.Timeout | null = null;
 
 async function main() {
-  const notifiers = await createNotifiers();
+  // Synchronous: no backend may block startup on a network call.
+  const notifiers = createNotifiers();
   const dispatch = createDispatch(notifiers);
 
   // A failed startup announcement must not stop the service from monitoring,

@@ -57,6 +57,14 @@ describe('WebhookNotifier.render', () => {
     expect(summary).toBe('webhook example.test');
     expect(summary).not.toContain('secret-path');
   });
+
+  // summary() runs inside Notifier.send()'s catch; throwing there would
+  // destroy the original cause.
+  test('summary does not throw on an unparseable URL', () => {
+    const p = new ProbeWebhook('example.test/hooks', null).probe(event('down'));
+    expect(() => p.summary()).not.toThrow();
+    expect(p.summary()).toBe('webhook <invalid-url>');
+  });
 });
 
 describe('WebhookNotifier.send', () => {
@@ -92,10 +100,31 @@ describe('WebhookNotifier.fromEnv', () => {
   afterEach(() => {
     process.env = envBackup;
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   test('returns null when WEBHOOK_URL is absent', () => {
     expect(WebhookNotifier.fromEnv()).toBeNull();
+  });
+
+  // Failing at boot beats failing silently every five minutes, and beats
+  // letting summary() throw inside the error handler.
+  test('returns null and logs when WEBHOOK_URL has no scheme', () => {
+    process.env.WEBHOOK_URL = 'hooks.example.com/spqr';
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(WebhookNotifier.fromEnv()).toBeNull();
+    expect(spy).toHaveBeenCalled();
+  });
+
+  test('does not put the malformed URL in the log line', () => {
+    process.env.WEBHOOK_URL = 'hooks.example.com/spqr/hunter2';
+    const logged: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(JSON.stringify(args));
+    });
+    WebhookNotifier.fromEnv();
+    expect(logged).toHaveLength(1);
+    expect(logged.join('\n')).not.toContain('hunter2');
   });
 
   test('activates on WEBHOOK_URL alone and posts there', async () => {
