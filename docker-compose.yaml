@@ -9,6 +9,14 @@ services:
       SLACK_SIGNING_SECRET_FILE: /run/secrets/SLACK_SIGNING_SECRET
       SLACK_CHANNEL: "#dev"
       SLACK_MENTION_USER: "U8ABDBD1P" # chad
+      # ntfy.sh: NTFY_TOPIC alone activates it against https://ntfy.sh
+      # NTFY_TOPIC: spqr-alerts
+      # NTFY_SERVER: https://ntfy.example.com
+      # NTFY_TOKEN_FILE: /run/secrets/NTFY_TOKEN
+      #
+      # Generic JSON webhook: WEBHOOK_URL alone activates it
+      # WEBHOOK_URL: https://example.com/hooks/spqr
+      # WEBHOOK_TOKEN_FILE: /run/secrets/WEBHOOK_TOKEN
     secrets:
       - SLACK_BOT_TOKEN
       - SLACK_APP_TOKEN
@@ -26,3 +34,7 @@ secrets:
     file: spqr-secrets/slack_app_token.txt
   SLACK_SIGNING_SECRET:
     file: spqr-secrets/slack_signing_secret.txt
+  # NTFY_TOKEN:
+  #   file: spqr-secrets/ntfy_token.txt
+  # WEBHOOK_TOKEN:
+  #   file: spqr-secrets/webhook_token.txt
